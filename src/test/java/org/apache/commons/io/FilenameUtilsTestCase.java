@@ -219,6 +219,145 @@ public class FilenameUtilsTestCase extends FileBasedTestCase {
         assertEquals(null, FilenameUtils.normalize("//server/../a"));
         assertEquals(null, FilenameUtils.normalize("//server/.."));
         assertEquals(SEP + SEP + "server" + SEP + "", FilenameUtils.normalize("//server/"));
+
+        assertEquals(SEP + SEP + "127.0.0.1" + SEP + "a" + SEP + "b" + SEP + "c.txt", FilenameUtils.normalize("\\\\127.0.0.1\\a\\b\\c.txt"));
+        assertEquals(SEP + SEP + "::1" + SEP + "a" + SEP + "b" + SEP + "c.txt", FilenameUtils.normalize("\\\\::1\\a\\b\\c.txt"));
+        assertEquals(SEP + SEP + "1::" + SEP + "a" + SEP + "b" + SEP + "c.txt", FilenameUtils.normalize("\\\\1::\\a\\b\\c.txt"));
+        assertEquals(SEP + SEP + "server.example.org" + SEP + "a" + SEP + "b" + SEP + "c.txt", FilenameUtils.normalize("\\\\server.example.org\\a\\b\\c.txt"));
+        assertEquals(SEP + SEP + "server.sub.example.org" + SEP + "a" + SEP + "b" + SEP + "c.txt", FilenameUtils.normalize("\\\\server.sub.example.org\\a\\b\\c.txt"));
+        assertEquals(SEP + SEP + "server." + SEP + "a" + SEP + "b" + SEP + "c.txt", FilenameUtils.normalize("\\\\server.\\a\\b\\c.txt"));
+        assertEquals(SEP + SEP + "1::127.0.0.1" + SEP + "a" + SEP + "b" + SEP + "c.txt", FilenameUtils.normalize("\\\\1::127.0.0.1\\a\\b\\c.txt"));
+
+        // not valid IPv4 addresses but technically a valid "reg-name"s according to RFC 3986
+        assertEquals(SEP + SEP + "127.0.0.256" + SEP + "a" + SEP + "b" + SEP + "c.txt", FilenameUtils.normalize("\\\\127.0.0.256\\a\\b\\c.txt"));
+        assertEquals(SEP + SEP + "127.0.0.01" + SEP + "a" + SEP + "b" + SEP + "c.txt", FilenameUtils.normalize("\\\\127.0.0.01\\a\\b\\c.txt"));
+
+        assertEquals("//-server/a/b/c.txt", FilenameUtils.normalize("\\\\-server\\a\\b\\c.txt", true));
+        assertEquals(null, FilenameUtils.normalize("\\\\.\\a\\b\\c.txt"));
+        assertEquals(null, FilenameUtils.normalize("\\\\..\\a\\b\\c.txt"));
+        assertEquals("//127.0..1/a/b/c.txt", FilenameUtils.normalize("\\\\127.0..1\\a\\b\\c.txt", true));
+        assertEquals(null, FilenameUtils.normalize("\\\\::1::2\\a\\b\\c.txt"));
+        assertEquals(null, FilenameUtils.normalize("\\\\:1\\a\\b\\c.txt"));
+        assertEquals(null, FilenameUtils.normalize("\\\\1:\\a\\b\\c.txt"));
+        assertEquals(null, FilenameUtils.normalize("\\\\1:2:3:4:5:6:7:8:9\\a\\b\\c.txt"));
+        assertEquals(null, FilenameUtils.normalize("\\\\g:2:3:4:5:6:7:8\\a\\b\\c.txt"));
+        assertEquals(null, FilenameUtils.normalize("\\\\1ffff:2:3:4:5:6:7:8\\a\\b\\c.txt"));
+        assertEquals(null, FilenameUtils.normalize("\\\\1:2\\a\\b\\c.txt"));
+        // IO-556
+        assertEquals(null, FilenameUtils.normalize("//../foo"));
+        assertEquals(null, FilenameUtils.normalize("\\\\..\\foo"));
+    }
+
+    // IO-556 (CVE-2021-29425): a ".." or "." server name must not survive normalization as a UNC prefix
+    public void testNormalizeUncPathTraversal() throws Exception {
+        String[] leadings = new String[] { "//", "\\\\", "/\\", "\\/" };
+        String[] hosts = new String[] { "..", "." };
+        for (int i = 0; i < leadings.length; i++) {
+            for (int j = 0; j < hosts.length; j++) {
+                String path = leadings[i] + hosts[j] + "/foo";
+                assertEquals(path, -1, FilenameUtils.getPrefixLength(path));
+                assertNull(path, FilenameUtils.getPrefix(path));
+                assertNull(path, FilenameUtils.normalize(path));
+                assertNull(path, FilenameUtils.normalize(path, true));
+                assertNull(path, FilenameUtils.normalize(path, false));
+                assertNull(path, FilenameUtils.normalizeNoEndSeparator(path));
+                assertNull(path, FilenameUtils.concat("base", path));
+                assertNull(path, FilenameUtils.concat("/base/dir/", path));
+                assertNull(path, FilenameUtils.getFullPath(path));
+                assertNull(path, FilenameUtils.getPath(path));
+            }
+        }
+        assertNull(FilenameUtils.normalize("//../foo/../bar"));
+        assertNull(FilenameUtils.normalize("\\\\..\\..\\..\\etc\\passwd"));
+    }
+
+    public void testIsRFC3986HostName() {
+        String[] names = new String[] { "", ".", "..", "...", ".server", "server.", "a..b", "-server", "server-", "_server", "server_", "a_b",
+                "a._b", "127.0.0.1", "127.0.0.256", "a~b", "!$&'()*+,;=", "%00", "%2f", "%2F", "%5C", "%FF", "%C3%A9", "a%20b%25c" };
+        for (int i = 0; i < names.length; i++) {
+            assertTrue(names[i], FilenameUtils.isRFC3986HostName(names[i]));
+        }
+    }
+
+    public void testIsRFC3986HostNameAsciiCharacters() {
+        String allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=";
+        for (int c = 0; c < 128; c++) {
+            String character = Character.toString((char) c);
+            boolean expected = allowed.indexOf(c) >= 0;
+            assertEquals("Single character: " + c, expected, FilenameUtils.isRFC3986HostName(character));
+            assertEquals("Leading character: " + c, expected, FilenameUtils.isRFC3986HostName(character + "host"));
+            assertEquals("Interior character: " + c, expected, FilenameUtils.isRFC3986HostName("a" + character + "b"));
+            assertEquals("Trailing character: " + c, expected, FilenameUtils.isRFC3986HostName("host" + character));
+        }
+    }
+
+    public void testIsRFC3986HostNameInvalid() {
+        String[] names = new String[] { "%", "%0", "%GG", "%0G", "%G0", "a%20b%", "%%20", "%u0041", "%123%", "a b", "a\tb", "a\nb", "a\r\n",
+                "a/b", "a\\b", "user@host", "host:80", "[::1]", "::1", "café", "😀", "\uD800", "%００" };
+        for (int i = 0; i < names.length; i++) {
+            assertFalse(names[i], FilenameUtils.isRFC3986HostName(names[i]));
+        }
+    }
+
+    public void testIsRFC3986HostNameLong() {
+        StringBuilder name = new StringBuilder();
+        for (int i = 0; i < 10000; i++) {
+            name.append("a%20");
+        }
+        assertTrue(FilenameUtils.isRFC3986HostName(name.toString()));
+        assertFalse(FilenameUtils.isRFC3986HostName(name.append('%').toString()));
+    }
+
+    public void testIsRFC3986HostNamePercentEncodedOctets() {
+        String hex = "0123456789ABCDEFabcdef";
+        for (int i = 0; i < hex.length(); i++) {
+            for (int j = 0; j < hex.length(); j++) {
+                String octet = "%" + hex.charAt(i) + hex.charAt(j);
+                assertTrue(octet, FilenameUtils.isRFC3986HostName(octet));
+                assertTrue(octet, FilenameUtils.isRFC3986HostName(octet + "a" + octet));
+            }
+        }
+    }
+
+    public void testRegisteredNameUncPaths() {
+        String[] hosts = new String[] { "my_server", "sub_1.example.com", "_server", "server_", "a._b", "-server", "server-", ".server", "a..b", "...",
+                "a~b", "!$&'()*+,;=", "%00", "%2E", "%2e%2e", "%2F", "%5C", "%C3%A9", "a%20b" };
+        String[] leadings = new String[] { "//", "\\\\", "/\\", "\\/" };
+        char[] separators = new char[] { '/', '\\' };
+        for (int h = 0; h < hosts.length; h++) {
+            String host = hosts[h];
+            for (int l = 0; l < leadings.length; l++) {
+                for (int s = 0; s < separators.length; s++) {
+                    char separator = separators[s];
+                    String prefix = leadings[l] + host + separator;
+                    String path = prefix + "share" + separator + "f.txt";
+                    assertEquals(path, prefix.length(), FilenameUtils.getPrefixLength(path));
+                    assertEquals(path, prefix, FilenameUtils.getPrefix(path));
+                    assertEquals(path, prefix + "share", FilenameUtils.getFullPathNoEndSeparator(path));
+                    assertEquals(path, "share" + separator, FilenameUtils.getPath(path));
+                    assertEquals(path, "//" + host + "/share/f.txt", FilenameUtils.normalize(path, true));
+                    assertEquals(path, "\\\\" + host + "\\share\\f.txt", FilenameUtils.normalize(path, false));
+                    assertEquals(path, "//" + host + "/share", FilenameUtils.normalizeNoEndSeparator(prefix + "share" + separator, true));
+                    assertEquals(path, FilenameUtils.normalize(path), FilenameUtils.concat("base", path));
+                    assertEquals(path, "//" + host + "/file", FilenameUtils.normalize(prefix + "share/../file", true));
+                    assertNull(path, FilenameUtils.normalize(prefix + "../file", true));
+                }
+            }
+        }
+    }
+
+    public void testRegisteredNameUncPathsInvalid() {
+        String[] hosts = new String[] { "", ".", "..", "bad%", "bad%0", "bad%GG", "bad host", "bad@host", "bad#host", "bad?host", "café" };
+        String[] leadings = new String[] { "//", "\\\\", "/\\", "\\/" };
+        for (int h = 0; h < hosts.length; h++) {
+            for (int l = 0; l < leadings.length; l++) {
+                String path = leadings[l] + hosts[h] + "/share/file";
+                assertEquals(path, -1, FilenameUtils.getPrefixLength(path));
+                assertNull(path, FilenameUtils.getFullPathNoEndSeparator(path));
+                assertNull(path, FilenameUtils.normalize(path, true));
+                assertNull(path, FilenameUtils.concat("base", path));
+            }
+        }
     }
 
     public void testNormalizeUnixWin() throws Exception {
@@ -506,6 +645,15 @@ public class FilenameUtilsTestCase extends FileBasedTestCase {
         assertEquals(1, FilenameUtils.getPrefixLength("\\a\\b\\c.txt"));
         assertEquals(2, FilenameUtils.getPrefixLength("~\\a\\b\\c.txt"));
         assertEquals(6, FilenameUtils.getPrefixLength("~user\\a\\b\\c.txt"));
+
+        assertEquals(12, FilenameUtils.getPrefixLength("\\\\127.0.0.1\\a\\b\\c.txt"));
+        assertEquals(6, FilenameUtils.getPrefixLength("\\\\::1\\a\\b\\c.txt"));
+        assertEquals(21, FilenameUtils.getPrefixLength("\\\\server.example.org\\a\\b\\c.txt"));
+        assertEquals(10, FilenameUtils.getPrefixLength("\\\\server.\\a\\b\\c.txt"));
+
+        assertEquals(10, FilenameUtils.getPrefixLength("\\\\-server\\a\\b\\c.txt"));
+        assertEquals(-1, FilenameUtils.getPrefixLength("\\\\.\\a\\b\\c.txt"));
+        assertEquals(-1, FilenameUtils.getPrefixLength("\\\\..\\a\\b\\c.txt"));
     }
     
     public void testIndexOfLastSeparator() {
